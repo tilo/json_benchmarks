@@ -14,10 +14,19 @@ A standalone benchmark suite for comparing JSON parsing in Ruby — SmarterJSON 
 
 ## Quick Start
 
+> **Git LFS required.** `data_files.zip` (~146 MB) is stored via [Git LFS](https://git-lfs.github.com), since it exceeds GitHub's 100 MB file limit. Install it **before** cloning so the zip comes down for real:
+>
+> ```bash
+> brew install git-lfs   # or your platform's package
+> git lfs install        # once per machine
+> ```
+>
+> If you already cloned without it and `data_files.zip` is a ~134-byte text pointer, just run `git lfs install && git lfs pull` to fetch the real file.
+
 ```bash
 bundle install
 
-# Unzip the benchmark JSON files into data_files/
+# Unzip the benchmark JSON files into data_files/  (data_files.zip comes via Git LFS)
 rake install
 
 # Run equivalence specs (must pass before benchmarking)
