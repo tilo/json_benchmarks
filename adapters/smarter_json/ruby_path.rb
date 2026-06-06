@@ -19,8 +19,11 @@ module Adapters
         false
       end
 
+      # process returns an Array of parsed documents (0.9.7+). The equivalence
+      # fixtures are single JSON documents, so return that one document to compare
+      # against JSON.parse. (Timings use the subprocess, not this method.)
       def call(content, **opts)
-        SmarterJSON.process(content, **opts.merge(acceleration: false))
+        SmarterJSON.process(content, **opts.merge(acceleration: false)).first
       end
     end
   end

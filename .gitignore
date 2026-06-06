@@ -48,3 +48,5 @@ JSON_BENCHMARKS_PROJECT_PLAN.md
 data_files/
 results/
 data_files_not_used/
+data_files_orig
+data_files.orig.zip

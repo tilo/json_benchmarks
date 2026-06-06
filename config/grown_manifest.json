@@ -1,0 +1,27 @@
+{
+  "twitter.json": {
+    "original_bytes": 631514,
+    "grown_bytes": 50851832,
+    "target_mb": 50
+  },
+  "citm_catalog.json": {
+    "original_bytes": 1727204,
+    "grown_bytes": 50741303,
+    "target_mb": 50
+  },
+  "canada.json": {
+    "original_bytes": 2251051,
+    "grown_bytes": 27012049,
+    "target_mb": 25
+  },
+  "weather_berlin_2020-2024.json": {
+    "original_bytes": 5617346,
+    "grown_bytes": 27467242,
+    "target_mb": 25
+  },
+  "usgs_earthquakes_month.json": {
+    "original_bytes": 7548899,
+    "grown_bytes": 35059266,
+    "target_mb": 25
+  }
+}

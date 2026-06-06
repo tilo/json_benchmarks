@@ -56,6 +56,7 @@ smarter_versions   = raw["versions"] || raw["smarter_json_versions"] ||
 version_timings = raw["version_timings"] || {}
 variant_options = raw["variant_options"] || {}
 bigdecimal_default = raw["bigdecimal_default"] || {}   # filename => true if default smarter_json output has BigDecimal
+enlarged_files     = raw["enlarged_files"] || {}        # filename => {original_bytes, grown_bytes, target_mb}
 
 # The STORED variant key uses each file's own local marker ("canada.json¹").
 # For DISPLAY we renumber globally across files (sorted order) so the markers run
@@ -77,6 +78,13 @@ end
 # the filename unchanged.
 def row_label(filename, variant_display)
   variant_display[filename] || filename
+end
+
+# Size cell: human size plus a "§" mark when the underlying file was enlarged for
+# a stable measurement (variant rows inherit their base file's mark).
+def size_cell(filename, bytes, enlarged_files, variant_base)
+  base = variant_base[filename] || filename
+  human_size(bytes) + (enlarged_files.key?(base) ? FOOTNOTE_ENLARGED : "")
 end
 
 unless versions_filter.empty?
@@ -107,6 +115,7 @@ ref_rb_name = "SmarterJSON.process (no acceleration)"
 FOOTNOTE_DIVERGE = "†"
 FOOTNOTE_NOISE   = "‡"
 FOOTNOTE_BIGDECIMAL = "≠"
+FOOTNOTE_ENLARGED   = "§"
 DIVERGENT_NAMES  = ["Oj.load (default)"].freeze
 
 # Parsers that always produce Float (never BigDecimal). On a file whose default
@@ -230,7 +239,7 @@ if smarter_versions.size >= 1 && version_timings.any?
 
     results.each do |filename, data|
       bytes = data["_bytes"]
-      row   = "| #{row_label(filename, variant_display).ljust(name_w)} | #{human_size(bytes).rjust(9)} |"
+      row   = "| #{row_label(filename, variant_display).ljust(name_w)} | #{size_cell(filename, bytes, enlarged_files, variant_base).rjust(9)} |"
 
       times = versions_sorted.map { |v| MergeHelpers.cell_value(version_timings.dig(v, filename), key.to_s) }
       times.each { |t| row += " #{(t ? format("%.5fs", t) : "N/A").rjust(ver_col_w)} |" }
@@ -258,7 +267,7 @@ unless adapter_names.empty?
 
   results.each do |filename, data|
     bytes = data["_bytes"]
-    row   = "| #{row_label(filename, variant_display).ljust(name_w)} | #{human_size(bytes).rjust(9)} |"
+    row   = "| #{row_label(filename, variant_display).ljust(name_w)} | #{size_cell(filename, bytes, enlarged_files, variant_base).rjust(9)} |"
     adapter_names.each do |name|
       t    = MergeHelpers.cell_value(data[name], "time")
       cell = t ? fmt_time(t) : "N/A"
@@ -278,7 +287,7 @@ unless adapter_names.empty?
 
   results.each do |filename, data|
     bytes = data["_bytes"]
-    row   = "| #{row_label(filename, variant_display).ljust(name_w)} | #{human_size(bytes).rjust(9)} |"
+    row   = "| #{row_label(filename, variant_display).ljust(name_w)} | #{size_cell(filename, bytes, enlarged_files, variant_base).rjust(9)} |"
     adapter_names.each do |name|
       t    = MergeHelpers.cell_value(data[name], "time")
       cell = t ? fmt_mb_per_sec(bytes, t) : "N/A"
@@ -313,7 +322,7 @@ end
     # Extra variant rows are smarter_json-only; borrow the other parsers' numbers
     # from the base file's row (they don't depend on the smarter_json option).
     other = variant_base[filename] ? (results[variant_base[filename]] || data) : data
-    row      = "| #{row_label(filename, variant_display).ljust(name_w)} | #{human_size(bytes).rjust(9)} |"
+    row      = "| #{row_label(filename, variant_display).ljust(name_w)} | #{size_cell(filename, bytes, enlarged_files, variant_base).rjust(9)} |"
 
     table_adapters.each do |name|
       # speedup_label(baseline, candidate): "faster" describes the candidate
@@ -340,10 +349,23 @@ used_diverge    = adapter_names.any? { |n| DIVERGENT_NAMES.include?(n) }
 used_noise      = body.include?(FOOTNOTE_NOISE)
 used_variants   = !variant_options.empty?
 used_bigdecimal = bigdecimal_default.any? { |_, v| v } && adapter_names.any? { |n| FLOAT_ONLY_NAMES.include?(n) }
+used_enlarged   = !enlarged_files.empty?
 
-if used_diverge || used_noise || used_variants || used_bigdecimal
+if used_diverge || used_noise || used_variants || used_bigdecimal || used_enlarged
   emit "---", output_lines
   emit "", output_lines
+
+  if used_enlarged
+    emit "#{FOOTNOTE_ENLARGED} **File enlarged for a stable measurement** — at its original size the fastest", output_lines
+    emit "  parser finished in a few ms, where timer and scheduling noise dominate. The file was grown", output_lines
+    emit "  (more of its own data, same top-level shape) so the fastest parser clears ~50 ms:", output_lines
+    enlarged_files.each do |fn, info|
+      o = (info["original_bytes"].to_f / 1e6).round(1)
+      g = (info["grown_bytes"].to_f / 1e6).round(1)
+      emit "  #{fn}: #{o} MB → #{g} MB", output_lines
+    end
+    emit "", output_lines
+  end
 
   if used_bigdecimal
     bd_files = bigdecimal_default.select { |_, v| v }.keys

@@ -10,6 +10,11 @@ task :bench do
   ruby "benchmarks/run_all.rb"
 end
 
+desc "Enlarge the small data files to a low-noise size (shape-preserving); run after rake install"
+task :grow_data do
+  ruby "tools/grow_data_files.rb"
+end
+
 desc "Format benchmark results as Markdown: rake report [path/to/results.json] [version1 version2 ...] (NO_MD=1 to skip writing .md)"
 task :report do
   args = ARGV.drop(1)

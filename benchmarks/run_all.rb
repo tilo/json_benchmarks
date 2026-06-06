@@ -42,6 +42,15 @@ end
 root = File.expand_path("..", __dir__)
 $LOAD_PATH.unshift(root)
 
+# Files enlarged by `rake grow_data` (filename => {original_bytes, grown_bytes, target_mb}),
+# so the report can mark them. Empty/absent if the corpus wasn't grown.
+ENLARGED_FILES = begin
+  mp = File.join(root, "config", "grown_manifest.json")
+  File.exist?(mp) ? JSON.parse(File.read(mp)) : {}
+rescue StandardError
+  {}
+end
+
 require_relative "../config/benchmark"
 require_relative "../tools/merge_helpers"
 require_relative "../tools/variant_helpers"
@@ -91,45 +100,23 @@ if JSON_FILES.empty?
   exit 1
 end
 
-def human_size(bytes)
-  units = %w[B KB MB GB]
-  size  = bytes.to_f
-  idx   = 0
-  while size >= 1024 && idx < units.size - 1
-    size /= 1024
-    idx += 1
-  end
-  idx.zero? ? "#{bytes} B" : format("%.1f %s", size, units[idx])
-end
 
 SIZE_BYTES = JSON_FILES.each_with_object({}) do |fp, h|
   h[File.basename(fp)] = File.size(fp)
 end.freeze
 
-# Read every file into memory once. In-process adapters parse these Strings.
-CONTENTS = JSON_FILES.each_with_object({}) do |fp, h|
-  h[File.basename(fp)] = File.read(fp, encoding: "UTF-8")
-end.freeze
-
 # ── Load adapters ─────────────────────────────────────────────────────────────
+#
+# Adapters are built in-process ONLY for metadata: names, labels, accepts?,
+# availability, equivalence bookkeeping. Timing never happens in this process —
+# each non-smarter_json adapter is timed in its own fresh subprocess by
+# benchmarks/adapter_worker.rb, and smarter_json by the per-version worker below.
+# That gives every parser the same lean, freshly-started measurement context.
 
-require "adapters/smarter_json/default"
-require "adapters/smarter_json/ruby_path"
-require "adapters/oj/default"
-require "adapters/oj/strict"
-require "adapters/oj/compat"
-require "adapters/json/stdlib"
-require "adapters/yajl/yajl"
+require_relative "../tools/adapter_specs"
 
-ADAPTER_REGISTRY = {
-  "smarter_json/default"   => Adapters::SmarterJSONAdapter::Default.new,
-  "smarter_json/ruby_path" => Adapters::SmarterJSONAdapter::RubyPath.new,
-  "oj/default"          => Adapters::Oj::Default.new,
-  "oj/strict"           => Adapters::Oj::Strict.new,
-  "oj/compat"           => Adapters::Oj::Compat.new,
-  "json/stdlib"         => Adapters::JSONAdapter::Stdlib.new,
-  "yajl/yajl"           => Adapters::Yajl::Parser.new,
-}.freeze
+ADAPTER_REGISTRY = AdapterSpecs::SPECS.keys.to_h { |key| [key, AdapterSpecs.build(key)] }.freeze
+ADAPTER_KEY_FOR  = ADAPTER_REGISTRY.invert.freeze   # adapter instance => key
 
 # smarter_json adapters are sourced from the per-version subprocess, never run
 # in-process. Used to identify which adapters to skip in the in-process loop.
@@ -249,6 +236,7 @@ unless SMARTER_JSON_VERSIONS.empty?
   progress_path = File.expand_path("progress.rb", __dir__)
   variant_helpers_path = File.expand_path("../tools/variant_helpers.rb", __dir__)
   output_inspect_path  = File.expand_path("../tools/output_inspect.rb", __dir__)
+  measure_path         = File.expand_path("../tools/measure.rb", __dir__)
 
   iteration_order.each do |version|
     break if $shutdown_requested
@@ -270,6 +258,7 @@ unless SMARTER_JSON_VERSIONS.empty?
       require #{progress_path.inspect}
       require #{variant_helpers_path.inspect}
       require #{output_inspect_path.inspect}
+      require #{measure_path.inspect}
 
       # One-line, length-capped error string so a parser exception never echoes
       # a chunk of the offending file across STDERR.
@@ -345,12 +334,8 @@ unless SMARTER_JSON_VERSIONS.empty?
                 label: "  SmarterJSON #{version} [C  path (acceleration: true) ]"
               )
               cp.start
-              warmup.times { SmarterJSON.process(content, **opts, acceleration: true); cp.tick }
-              c_samples = iterations.times.map do
-                GC.start; GC.compact rescue nil
-                t = Benchmark.realtime { SmarterJSON.process(content, **opts, acceleration: true) }
-                cp.tick
-                t
+              c_samples = Measure.run(warmup: warmup, iterations: iterations, on_tick: cp.method(:tick)) do
+                SmarterJSON.process(content, **opts, acceleration: true)
               end
               cp.done
             else
@@ -364,12 +349,8 @@ unless SMARTER_JSON_VERSIONS.empty?
                 label: "  SmarterJSON #{version} [Rb path (acceleration: false)]"
               )
               rp.start
-              warmup.times { SmarterJSON.process(content, **opts, acceleration: false); rp.tick }
-              rb_samples = iterations.times.map do
-                GC.start; GC.compact rescue nil
-                t = Benchmark.realtime { SmarterJSON.process(content, **opts, acceleration: false) }
-                rp.tick
-                t
+              rb_samples = Measure.run(warmup: warmup, iterations: iterations, on_tick: rp.method(:tick)) do
+                SmarterJSON.process(content, **opts, acceleration: false)
               end
               rp.done
             else
@@ -461,18 +442,34 @@ def format_variant_options(opts)
   opts.map { |k, v| "#{k}: #{v.inspect}" }.join(", ")
 end
 
-def timed_run(adapter, content, opts = {}, &progress)
-  WARMUP.times do
-    adapter.call(content, **opts)
-    progress&.call
+# Time one adapter in its own fresh subprocess (benchmarks/adapter_worker.rb),
+# so it is measured under the same lean-process conditions as smarter_json.
+# Returns { filename => [samples] } (empty hash if the worker failed / the gem
+# was unavailable). The worker inherits this process's environment, so it loads
+# the same gem versions the report names.
+def run_adapter_worker(adapter_key, files)
+  worker_path = File.expand_path("adapter_worker.rb", __dir__)
+  slug        = adapter_key.tr("/", "_")
+  out_path    = File.join(Dir.tmpdir, "json_bench_adapter_#{slug}_#{Process.pid}.json")
+  config_path = File.join(Dir.tmpdir, "json_bench_adapter_#{slug}_#{Process.pid}.bin")
+
+  File.binwrite(config_path, Marshal.dump(
+    adapter_key: adapter_key, warmup: WARMUP, iterations: ITERATIONS,
+    output_path: out_path, files: files
+  ))
+
+  ok = system(RbConfig.ruby, worker_path, config_path)
+  if ok && File.exist?(out_path)
+    data = JSON.parse(File.read(out_path))
+    warn "  #{adapter_key}... gem unavailable in worker" if data["available"] == false
+    data["timings"] || {}
+  else
+    warn "  #{adapter_key}... worker failed (exit #{$?&.exitstatus})"
+    {}
   end
-  ITERATIONS.times.map do
-    GC.start
-    GC.compact rescue nil
-    t = Benchmark.realtime { adapter.call(content, **opts) }
-    progress&.call
-    t
-  end
+ensure
+  FileUtils.rm_f(out_path) if out_path
+  FileUtils.rm_f(config_path) if config_path
 end
 
 def format_duration(seconds)
@@ -488,31 +485,31 @@ def format_duration(seconds)
   end
 end
 
-# Build a one-line, length-capped error string for STDERR. Parser exceptions
-# (JSON, Oj, Yajl) embed a chunk of the offending file in their message; this
-# collapses newlines and caps the length so no file data scrolls across STDERR.
-def sanitize_error(error, limit: 100)
-  # Parser exception messages can be ASCII-8BIT (BINARY) and carry raw input
-  # bytes, so reinterpret as UTF-8 and scrub invalid bytes BEFORE the regex —
-  # otherwise gsub(/\s+/) raises Encoding::CompatibilityError on binary input.
-  msg = error.message.to_s.dup.force_encoding(Encoding::UTF_8).scrub.gsub(/\s+/, " ").strip
-  msg = "#{msg[0, limit]}…" if msg.length > limit
-  "#{error.class}: #{msg}"
-end
-
 # ── Run adapter benchmarks ────────────────────────────────────────────────────
 
 results = {}
 variant_options = {}   # filename => ["opts string", ...]; populated only for varied files
+adapter_samples = {}   # adapter.name => { filename => [samples] }, from the per-adapter workers
 
 begin
-  $stderr.puts "(no in-process adapters configured — skipping in-process adapter loop)" if ADAPTERS.all? { |a| smarter_json_adapter?(a) }
+  # ── Time each non-smarter_json adapter in its own fresh subprocess ──────────
+  # (smarter_json is timed by the per-version worker above.) Each adapter only
+  # measures the files it accepts; the rest are recorded N/A in the assembly below.
+  ADAPTERS.reject { |a| smarter_json_adapter?(a) }.each do |adapter|
+    break if $shutdown_requested
+    files = JSON_FILES.filter_map do |fp|
+      fn   = File.basename(fp)
+      opts = FILE_OPTIONS.fetch(fn, {})
+      next unless adapter.accepts?(**opts)
+      { path: fp, filename: fn, bytes: SIZE_BYTES[fn], opts: opts }
+    end
+    adapter_samples[adapter.name] = run_adapter_worker(ADAPTER_KEY_FOR[adapter], files)
+  end
 
   JSON_FILES.each_with_index do |filepath, i|
     break if $shutdown_requested
     filename = File.basename(filepath)
     bytes    = SIZE_BYTES[filename]
-    content  = CONTENTS[filename]
     results[filename] = { _bytes: bytes }
 
     # Every file is measured once with the default options on its plain row.
@@ -522,18 +519,6 @@ begin
     extra_variants = variants.drop(1)
 
     file_opts = FILE_OPTIONS.fetch(filename, {})
-
-    in_process = ADAPTERS.reject { |a| smarter_json_adapter?(a) || !a.accepts?(**file_opts) }
-
-    progress = BenchmarkProgress.new(
-      file_index:       i + 1,
-      total_files:      JSON_FILES.size,
-      filename:         filename,
-      size:             human_size(bytes),
-      total_iterations: in_process.size * (WARMUP + ITERATIONS)
-    )
-    progress.start
-    tick = progress.method(:tick)
 
     ADAPTERS.each do |adapter|
       unless adapter.accepts?(**file_opts)
@@ -550,17 +535,11 @@ begin
         next
       end
 
-      begin
-        samples = timed_run(adapter, content, file_opts, &tick)
-        t = MergeHelpers.within_run_stat(samples)
-        results[filename][adapter.name] = { time_samples: samples, bytes_per_sec: t ? bytes / t : nil }
-      rescue StandardError => e
-        warn "\n  ERROR running #{adapter.name} on #{filename}: #{sanitize_error(e)}"
-        results[filename][adapter.name] = { time_samples: [], bytes_per_sec: nil }
-      end
+      # Non-smarter_json adapters: samples come from this adapter's subprocess.
+      samples = adapter_samples.dig(adapter.name, filename) || []
+      t = MergeHelpers.within_run_stat(samples)
+      results[filename][adapter.name] = { time_samples: samples, bytes_per_sec: t ? bytes / t : nil }
     end
-
-    progress.done
 
     # Files with per-file option-sets: add one smarter_json-only row per extra
     # option-set. The other parsers are already on the plain row above, so they
@@ -618,6 +597,7 @@ ensure
         version_timings:        (version_timings rescue {}),
         variant_options:        (variant_options rescue {}),
         bigdecimal_default:     ((version_bigdecimal[HIGHEST_VERSION] rescue nil) || {}),
+        enlarged_files:         ENLARGED_FILES,
         results:                (results rescue {})
       ))
       $stderr.puts "JSON saved to: #{json_path}"

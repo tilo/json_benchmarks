@@ -75,6 +75,7 @@ module BenchmarkConfig
     "canada.json"       => [{ decimal_precision: :float }],
     "citylots.json"     => [{ decimal_precision: :float }],
     "big_decimals.json" => [{ decimal_precision: :float }],
+    "usgs_earthquakes_month.json" => [{ decimal_precision: :float }],
   }.freeze
 
   # ── Per-file options ────────────────────────────────────────────────────────
@@ -114,6 +115,6 @@ module BenchmarkConfig
   # installed gem's version and refuses to run if it doesn't match (so results
   # are never mislabeled). Install the version you want to measure first.
   SMARTER_JSON_VERSIONS = %w[
-    0.9.7
+    0.9.8
   ].freeze
 end
