@@ -1,0 +1,1 @@
+[1, "two", true, false, null, [3, 4, [5, 6]], {"k": "v"}, -7.5, "JSON Test Pattern pass1", {"object with 1 member": ["array with 1 element"]}]

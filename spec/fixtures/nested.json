@@ -1,0 +1,1 @@
+{"database": {"host": "127.0.0.1", "port": 5432, "options": {"ssl": true, "pool": [1, 2, 3]}}, "servers": [{"id": 1, "name": "web"}, {"id": 2, "name": "db"}], "empty_object": {}, "empty_array": []}
