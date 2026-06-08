@@ -22,6 +22,9 @@ task :report do
   ruby "benchmarks/format_results.rb #{args.map(&:shellescape).join(' ')}"
 end
 
+desc "Alias for `rake report` (same args)"
+task results: :report
+
 desc "Quick in-process cross-parser throughput table (no JSON output)"
 task :compare do
   ruby "benchmarks/compare_parsers.rb"
