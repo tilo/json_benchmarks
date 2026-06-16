@@ -68,25 +68,29 @@ SMARTER_JSON_PATHS    = BenchmarkConfig::SMARTER_JSON_PATHS
 SMARTER_JSON_OPTIONS  = BenchmarkConfig::SMARTER_JSON_OPTIONS
 SMARTER_JSON_PER_FILE_OPTIONS = BenchmarkConfig::SMARTER_JSON_PER_FILE_OPTIONS
 
-# ── Preflight: verify the INSTALLED smarter_json gem matches the configured version ─
+# ── Preflight: every configured smarter_json version must be installed ─
+#
+# Each per-version subprocess activates a specific version, so all listed
+# versions have to exist in this gemset. We check (and install) in the SAME
+# unbundled environment the subprocess uses, so `bundle exec` doesn't hide gems.
+# A missing version is installed from RubyGems; if that fails, we stop here —
+# before measuring anything — rather than silently dropping the version.
 
 unless SMARTER_JSON_VERSIONS.empty?
-  installed_smarter_version =
-    begin
-      Gem::Specification.find_by_name("smarter_json").version.to_s
-    rescue Gem::LoadError, StandardError
-      nil # not installed in this gem environment, or hidden by Bundler
-    end
+  unbundled = lambda do |&blk|
+    (defined?(Bundler) && Bundler.respond_to?(:with_unbundled_env)) ? Bundler.with_unbundled_env(&blk) : blk.call
+  end
 
-  # Only fail fast on a definite mismatch. If the version can't be read here
-  # (e.g. under `bundle exec`, where smarter_json isn't in the Gemfile), defer to
-  # the subprocess, which loads the gem in an unbundled env and checks there.
-  if installed_smarter_version
-    mismatched = SMARTER_JSON_VERSIONS.reject { |v| v == installed_smarter_version }
-    unless mismatched.empty?
-      $stderr.puts "ERROR: config/benchmark.rb SMARTER_JSON_VERSIONS lists #{mismatched.inspect}, but the installed smarter_json gem is #{installed_smarter_version}."
-      $stderr.puts "The benchmark measures the installed gem. Set SMARTER_JSON_VERSIONS = [#{installed_smarter_version.inspect}] in config/benchmark.rb, or install the version you want to measure."
-      exit 1
+  SMARTER_JSON_VERSIONS.each do |v|
+    unbundled.call do
+      next if system("gem", "list", "-i", "smarter_json", "-v", v, out: File::NULL, err: File::NULL)
+
+      $stderr.puts "smarter_json #{v} is not installed — installing from RubyGems (gem install smarter_json --version #{v})..."
+      unless system("gem", "install", "smarter_json", "--version", v)
+        $stderr.puts "ERROR: could not install smarter_json #{v} from RubyGems."
+        $stderr.puts "Check the version exists (`gem list smarter_json --remote --all`) and your network / install permissions, or remove #{v} from SMARTER_JSON_VERSIONS in config/benchmark.rb."
+        exit 1
+      end
     end
   end
 end
@@ -268,18 +272,23 @@ unless SMARTER_JSON_VERSIONS.empty?
         "\#{error.class}: \#{msg}"
       end
 
-      # Load the INSTALLED smarter_json gem — never a local source checkout.
+      # Activate the SPECIFIC requested version, then load it. Several smarter_json
+      # versions may be installed; without the explicit `gem` activation, `require`
+      # loads the highest one, so every iteration would measure that single version.
       begin
+        gem "smarter_json", "= #{version}"
         require "smarter_json"
+      rescue Gem::LoadError => e
+        File.write(#{tmp_path.inspect}, JSON.generate({ version: #{version.inspect}, error: "smarter_json #{version} is not installed in this Ruby/gemset (\#{e.message}). Install it with `gem install smarter_json -v #{version}`, or remove #{version} from SMARTER_JSON_VERSIONS.", timings: {} }))
+        exit 1
       rescue LoadError => e
-        File.write(#{tmp_path.inspect}, JSON.generate({ version: #{version.inspect}, error: "could not load the smarter_json gem (\#{e.message}). It must be installed in this Ruby/gemset to be benchmarked — run `gem install smarter_json` here (`gem env` shows the active GEM_PATH).", timings: {} }))
+        File.write(#{tmp_path.inspect}, JSON.generate({ version: #{version.inspect}, error: "could not load smarter_json (\#{e.message}). It must be installed in this Ruby/gemset — run `gem install smarter_json -v #{version}` (`gem env` shows the active GEM_PATH).", timings: {} }))
         exit 1
       end
 
-      # The loaded gem is the source of truth. Refuse to record results under a
-      # version label that doesn't match what's actually installed.
+      # Safety net: confirm the activated version is the one we asked for.
       if SmarterJSON::VERSION != #{version.inspect}
-        File.write(#{tmp_path.inspect}, JSON.generate({ version: #{version.inspect}, error: "installed smarter_json gem is \#{SmarterJSON::VERSION}, but config SMARTER_JSON_VERSIONS expects #{version}. The benchmark measures the installed gem; align config/benchmark.rb or install #{version}.", timings: {} }))
+        File.write(#{tmp_path.inspect}, JSON.generate({ version: #{version.inspect}, error: "loaded smarter_json is \#{SmarterJSON::VERSION} but requested #{version} — gem activation did not select the expected version.", timings: {} }))
         exit 1
       end
 

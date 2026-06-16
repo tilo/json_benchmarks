@@ -115,6 +115,6 @@ module BenchmarkConfig
   # installed gem's version and refuses to run if it doesn't match (so results
   # are never mislabeled). Install the version you want to measure first.
   SMARTER_JSON_VERSIONS = %w[
-    0.9.8
+    1.2.0
   ].freeze
 end
